@@ -1,0 +1,45 @@
+# Bloom Dates! のワールドが読むキャストの一覧と写真を、GitHub Pages に置く（決定§406）。
+# シフト管理アプリが、一覧の中身が変わったときに起動する（workflow_dispatch）。
+# 1日1回の定期の起動は、起動を取りこぼしたときの予備。
+name: publish
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 18 * * *" # 毎日 03:17 JST
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# 続けて起動されたら、新しい方だけを最後まで走らせる（途中の Pages への反映は止めない）
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    # シフト管理アプリの URL（Variables の FEED_API）を入れるまでは動かさない
+    if: vars.FEED_API != ''
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+        env:
+          FEED_API: ${{ vars.FEED_API }}
+          FEED_TOKEN: ${{ secrets.FEED_TOKEN }}
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+      - id: deploy
+        uses: actions/deploy-pages@v4
