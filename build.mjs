@@ -50,7 +50,7 @@ export function checkFeed(feed) {
 
 export async function build({ api, token, out = "dist", log = console.log }) {
   if (!api || !token) throw new Error("FEED_API と FEED_TOKEN が要ります");
-  const feedRes = await get(api, token, "/api/tool/world-feed");
+  const feedRes = await get(api, token, "/api/world-feed");
   if (!feedRes.ok) throw new Error(`一覧を読めませんでした: ${feedRes.status}`);
   const text = await feedRes.text();
   const feed = JSON.parse(text);
@@ -59,7 +59,7 @@ export async function build({ api, token, out = "dist", log = console.log }) {
   const layers = Array.from({ length: ATLAS_COUNT }, () => []);
   for (const cast of feed.casts) {
     if (!cast.p) continue;
-    const res = await get(api, token, `/api/tool/world-feed/photos/${cast.slot}`);
+    const res = await get(api, token, `/api/world-feed/photos/${cast.slot}`);
     if (res.status === 404) {
       // 一覧を読んだあとに写真が外れた。次の流し込みで一覧の側も合う
       log(`枠 ${cast.slot}: 写真がありません`);

@@ -18,11 +18,11 @@ async function withApp(feed, photos, run) {
       res.writeHead(401).end();
       return;
     }
-    if (req.url === "/api/tool/world-feed") {
+    if (req.url === "/api/world-feed") {
       res.writeHead(200, { "content-type": "application/json" }).end(typeof feed === "string" ? feed : JSON.stringify(feed));
       return;
     }
-    const match = /^\/api\/tool\/world-feed\/photos\/(\d+)$/.exec(req.url);
+    const match = /^\/api\/world-feed\/photos\/(\d+)$/.exec(req.url);
     const photo = match && photos[Number(match[1])];
     if (photo) res.writeHead(200, { "content-type": "image/jpeg" }).end(photo);
     else res.writeHead(404).end();
