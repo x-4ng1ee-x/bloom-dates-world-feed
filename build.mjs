@@ -22,10 +22,15 @@
 //   lineup-{g}-k.jpg の i 番目のマス = 一覧の lineup[k*8 + i] の枠の写真。lineup が短ければ残りのマスは地の色
 //   small-k.jpg の i 番目のマス = 枠 k*32 + i の写真
 //   マスは左上から右へ、次に下の段へ数える。写真の無いマスは地の色のままにする。
-//   まとめた画像はいつも全部書く（消えた写真が置き場に残らないようにする。置き場は毎回 dist/ の中身だけになる）。
+//   まとめた画像はいつも全部書く。dist/ は毎回空にしてから書く（外した写真や古い世代の画像を残さない。置き場は毎回 dist/ の中身だけになる）。
+//
+// ■ 写真は一覧で見た番号を付けて読む
+//   一覧を読んでから写真を読むまでのあいだに写真が出し直される・外されると、別の写真を古い番号で置いてしまう。
+//   そこで写真は /api/world-feed/photos/{slot}?p={一覧の p} で読み、アプリが 409（番号が違う）を返したら一覧から1回だけ読み直す。
+//   2回目も違えば止める（置き場は前のまま。アプリは一覧が変わると次の流し込みを起動する）。
 //
 // 置き場には、過去の一覧と写真を履歴として残さない（dist/ はリポジトリに入れず、Pages へ直接出す）。
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import sharp from "sharp";
 
 /** この処理が読める一覧の版 */
@@ -113,8 +118,14 @@ function writeAtlas(file, width, height, layers) {
     .toFile(file);
 }
 
-export async function build({ api, token, out = "dist", log = console.log }) {
-  if (!api || !token) throw new Error("FEED_API と FEED_TOKEN が要ります");
+/** 一覧を読んだあとに写真が出し直された・外された（アプリが 409 を返した） */
+class PhotoChanged extends Error {}
+
+/**
+ * 一覧と、一覧に載っている写真を読む。写真は一覧で見た番号（p）を付けて読み、
+ * アプリの今の写真と番号が違えば（409）PhotoChanged を投げる（別の写真を古い番号で置かない）
+ */
+async function fetchFeed(api, token) {
   const feedRes = await get(api, token, "/api/world-feed");
   if (!feedRes.ok) throw new Error(`一覧を読めませんでした: ${feedRes.status}`);
   const text = await feedRes.text();
@@ -125,12 +136,8 @@ export async function build({ api, token, out = "dist", log = console.log }) {
   const photos = new Map();
   for (const cast of feed.casts) {
     if (!cast.p) continue;
-    const res = await get(api, token, `/api/world-feed/photos/${cast.slot}`);
-    if (res.status === 404) {
-      // 一覧を読んだあとに写真が外れた。次の流し込みで一覧の側も合う
-      log(`枠 ${cast.slot}: 写真がありません`);
-      continue;
-    }
+    const res = await get(api, token, `/api/world-feed/photos/${cast.slot}?p=${cast.p}`);
+    if (res.status === 409 || res.status === 404) throw new PhotoChanged(`枠 ${cast.slot} の写真が、一覧を読んだあとに変わりました`);
     if (!res.ok) throw new Error(`枠 ${cast.slot} の写真を読めませんでした: ${res.status}`);
     const cell = await sharp(Buffer.from(await res.arrayBuffer()))
       .rotate()
@@ -139,7 +146,25 @@ export async function build({ api, token, out = "dist", log = console.log }) {
       .toBuffer();
     photos.set(cast.slot, cell);
   }
+  return { text, feed, photos };
+}
 
+export async function build({ api, token, out = "dist", log = console.log }) {
+  if (!api || !token) throw new Error("FEED_API と FEED_TOKEN が要ります");
+  // 写真が途中で変わったら、一覧から1回だけ読み直す。2回目も変わったら止める（置き場は前のまま。次の起動で作り直す）
+  let fetched;
+  for (let attempt = 1; !fetched; attempt++) {
+    try {
+      fetched = await fetchFeed(api, token);
+    } catch (error) {
+      if (!(error instanceof PhotoChanged) || attempt >= 2) throw error;
+      log(`${error.message}。一覧から読み直します`);
+    }
+  }
+  const { text, feed, photos } = fetched;
+
+  // 毎回空のフォルダに書く（外した写真や古い世代の画像を残さない）
+  await rm(out, { recursive: true, force: true });
   await mkdir(out, { recursive: true });
   await writeFile(`${out}/casts.json`, text);
   await writeFile(`${out}/.nojekyll`, "");

@@ -1,7 +1,7 @@
 // 流し込みの処理の確かめ。仮のアプリ（手元の HTTP サーバー）から読ませて、できた物を見る。
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -27,20 +27,30 @@ const color = (r, g, b, w = 480, h = 853) =>
   sharp({ create: { width: w, height: h, channels: 3, background: { r, g, b } } }).jpeg().toBuffer();
 const feedOf = (casts, lineup = [], extra = {}) => ({ v: 2, rev: 1, casts, lineup, lineupGen: 0, names: [], sig: "", ...extra });
 
+/**
+ * 仮のアプリ。feed は一覧（文字か値。関数なら読むたびに呼ぶ）。photos は枠ごとの写真で、
+ * 画像だけならどの番号でも返し、{ p, bytes } なら番号（?p=）が違うと 409 を返す（無い写真も 409）
+ */
 async function withApp(feed, photos, run) {
   const server = createServer((req, res) => {
     if (req.headers.authorization !== `Bearer ${TOKEN}`) {
       res.writeHead(401).end();
       return;
     }
-    if (req.url === "/api/world-feed") {
-      res.writeHead(200, { "content-type": "application/json" }).end(typeof feed === "string" ? feed : JSON.stringify(feed));
+    const url = new URL(req.url, "http://localhost");
+    if (url.pathname === "/api/world-feed") {
+      const value = typeof feed === "function" ? feed() : feed;
+      res.writeHead(200, { "content-type": "application/json" }).end(typeof value === "string" ? value : JSON.stringify(value));
       return;
     }
-    const match = /^\/api\/world-feed\/photos\/(\d+)$/.exec(req.url);
-    const photo = match && photos[Number(match[1])];
-    if (photo) res.writeHead(200, { "content-type": "image/jpeg" }).end(photo);
-    else res.writeHead(404).end();
+    const match = /^\/api\/world-feed\/photos\/(\d+)$/.exec(url.pathname);
+    const photo = match && (typeof photos === "function" ? photos() : photos)[Number(match[1])];
+    const expected = url.searchParams.get("p");
+    if (photo?.bytes) {
+      if (expected !== null && Number(expected) !== photo.p) res.writeHead(409).end();
+      else res.writeHead(200, { "content-type": "image/jpeg" }).end(photo.bytes);
+    } else if (photo) res.writeHead(200, { "content-type": "image/jpeg" }).end(photo);
+    else res.writeHead(expected === null ? 404 : 409).end();
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const out = await mkdtemp(join(tmpdir(), "world-feed-"));
@@ -205,13 +215,44 @@ test("トークンが違う・一覧を読めない・版が違うときは、�
   });
 });
 
-test("一覧を読んだあとに外れた写真（404）は飛ばして続ける", async () => {
+test("写真は一覧で見た番号を付けて読み、一覧を読んだあとに写真が変わったら一覧から1回だけ読み直す", async () => {
+  // 1回目の一覧は写真9、アプリの今の写真は10（読み直した一覧は10）
+  let reads = 0;
+  const feed = () => feedOf([{ id: 1, slot: 0, name: "a", cat: "f", p: reads++ === 0 ? 9 : 10 }], [0], { rev: 2 + reads });
+  const photos = { 0: { p: 10, bytes: await color(30, 180, 30) } };
+  const logs = [];
+  await withApp(feed, photos, async (api, out) => {
+    const result = await build({ api, token: TOKEN, out, log: (line) => logs.push(line) });
+    assert.equal(reads, 2);
+    assert.deepEqual(result, { rev: 4, casts: 1, photos: 1, lineup: 1, lineupGen: 0 });
+    assert.ok(near(await pixel(join(out, "photo-0.jpg"), 240, 400), [30, 180, 30]));
+    assert.ok(logs.some((line) => line.includes("読み直します")));
+  });
+});
+
+test("読み直しても写真が合わない（外された）ときは、何も置かずに失敗する", async () => {
   const feed = feedOf([{ id: 1, slot: 0, name: "a", cat: "f", p: 9 }], [0], { rev: 2 });
   await withApp(feed, {}, async (api, out) => {
-    const result = await build({ api, token: TOKEN, out, log: () => {} });
-    assert.deepEqual(result, { rev: 2, casts: 1, photos: 0, lineup: 1, lineupGen: 0 });
-    await assert.rejects(readFile(join(out, "photo-0.jpg")));
-    assert.ok(near(await pixel(join(out, "lineup-0-0.jpg"), 240, 400), BG));
+    await assert.rejects(build({ api, token: TOKEN, out, log: () => {} }), /枠 0 の写真が、一覧を読んだあとに変わりました/);
+    await assert.rejects(readFile(join(out, "casts.json")));
+  });
+});
+
+test("毎回空のフォルダに書き、外した写真や古い世代の画像を残さない", async () => {
+  const feed = feedOf([{ id: 1, slot: 5, name: "a", cat: "f", p: 9 }], [5], { lineupGen: 2 });
+  await withApp(feed, { 5: await color(200, 30, 30) }, async (api, out) => {
+    for (const name of ["photo-9.jpg", "lineup-1-0.jpg", "lineup-1-1.jpg", "atlas-0.jpg"]) await writeFile(join(out, name), "old");
+    await build({ api, token: TOKEN, out, log: () => {} });
+    assert.deepEqual((await readdir(out)).sort(), [
+      ".nojekyll",
+      "casts.json",
+      "index.html",
+      "lineup-2-0.jpg",
+      "lineup-2-1.jpg",
+      "photo-5.jpg",
+      "small-0.jpg",
+      "small-1.jpg",
+    ]);
   });
 });
 
