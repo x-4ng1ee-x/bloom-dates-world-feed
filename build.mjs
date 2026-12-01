@@ -1,32 +1,62 @@
 // Bloom Dates! のワールドが読むキャストの一覧と写真を、GitHub Pages に置く形に作る（決定§406）。
 //
-// シフト管理アプリの出し口（FEED_API）から一覧と小さい写真を読み、dist/ に次の物を書く:
-//   casts.json    一覧。アプリが返した文字のまま置く（署名が付いているので、ここでは中身を作り直さない）
-//   atlas-0.jpg 〜 atlas-3.jpg   写真をまとめた画像。1枚に8人ぶん（横4 × 縦2）
+// シフト管理アプリの出し口（FEED_API）から一覧（版2）と小さい写真を読み、dist/ に次の物を書く:
+//   casts.json                  一覧。アプリが返した文字のまま置く（署名が付いているので、ここでは中身を作り直さない）
+//   lineup-0.jpg・lineup-1.jpg  今夜の出勤の人の写真をまとめた画像。1枚に8人ぶん（横4 × 縦2・1マス 480 × 853）
+//   photo-{slot}.jpg            枠ごとの写真（480 × 853）。写真のある枠だけ
+//   small-0.jpg・small-1.jpg    全員の写真を小さくまとめた画像。1枚に32人ぶん（横8 × 縦4・1マス 240 × 427）
+//
+// ■ ワールドが全員の写真を読まない理由（2026-12-01 オーナーの決定）
+//   キャストは64人まで増えるが、1回の開催に出勤するのは16人まで。VRChat の画像は5秒に1枚しか読めず、1辺 2048 まで、
+//   読んだ画像1枚ごとに VRAM を約 17 MB 使い、読む URL はワールドを作るときに決めておく必要がある。
+//   そこでワールドは lineup-0.jpg と lineup-1.jpg の2枚だけを読む。small-k.jpg はワールドに埋め込む予備の写真の元にする。
 //
 // ■ 写真の位置（ワールドの Udon と同じ決まり）
-//   枠の番号 slot（0〜31）の写真は、atlas-(slot ÷ 8 の商).jpg の中の、(slot を 8 で割った余り) 番目のマスに置く。
-//   マスは左上から右へ、次に下の段へ数える。1マスは 480 × 853（アプリの小さい写真と同じ幅）で、画像は 1920 × 1706。
-//   VRChat が読める画像は 2048 × 2048 までで、5秒に1枚しか読めないので、1人1枚にはしない。
-//   写真の無いマスは地の色のままにする。4枚ともいつも書く（消えた写真が置き場に残らないようにする）。
+//   lineup-k.jpg の i 番目のマス = 一覧の lineup[k*8 + i] の枠の写真。lineup が短ければ残りのマスは地の色
+//   small-k.jpg の i 番目のマス = 枠 k*32 + i の写真
+//   マスは左上から右へ、次に下の段へ数える。写真の無いマスは地の色のままにする。
+//   まとめた画像はいつも全部書く（消えた写真が置き場に残らないようにする。置き場は毎回 dist/ の中身だけになる）。
 //
 // 置き場には、過去の一覧と写真を履歴として残さない（dist/ はリポジトリに入れず、Pages へ直接出す）。
 import { mkdir, writeFile } from "node:fs/promises";
 import sharp from "sharp";
 
+/** この処理が読める一覧の版 */
+export const FEED_VERSION = 2;
+/** ワールドの正式キャストの枠（0〜63） */
+export const SLOT_COUNT = 64;
+/** 1回の開催に出勤する人数の上限（決定§412） */
+export const LINEUP_MAX = 16;
+
+// 枠ごとの写真と、出勤の人の写真をまとめた画像の1マス
 export const CELL_W = 480;
 export const CELL_H = 853;
 export const COLS = 4;
 export const ROWS = 2;
 export const PER_ATLAS = COLS * ROWS;
-export const SLOT_COUNT = 32;
-export const ATLAS_COUNT = SLOT_COUNT / PER_ATLAS;
-const BACKGROUND = { r: 232, g: 228, b: 238 };
+export const LINEUP_ATLAS_COUNT = LINEUP_MAX / PER_ATLAS;
 
-/** 枠の番号から、何枚目の画像のどこに置くか */
-export function cellOf(slot) {
-  const cell = slot % PER_ATLAS;
-  return { atlas: Math.floor(slot / PER_ATLAS), left: (cell % COLS) * CELL_W, top: Math.floor(cell / COLS) * CELL_H };
+// 全員の写真を小さくまとめた画像の1マス（画像は 1920 × 1708）
+export const SMALL_W = 240;
+export const SMALL_H = 427;
+export const SMALL_COLS = 8;
+export const SMALL_ROWS = 4;
+export const PER_SMALL = SMALL_COLS * SMALL_ROWS;
+export const SMALL_ATLAS_COUNT = SLOT_COUNT / PER_SMALL;
+
+const BACKGROUND = { r: 232, g: 228, b: 238 };
+const JPEG = { quality: 84, mozjpeg: true };
+
+/** lineup の何番目かから、何枚目の lineup 画像のどこに置くか */
+export function lineupCellOf(index) {
+  const cell = index % PER_ATLAS;
+  return { atlas: Math.floor(index / PER_ATLAS), left: (cell % COLS) * CELL_W, top: Math.floor(cell / COLS) * CELL_H };
+}
+
+/** 枠の番号から、何枚目の small 画像のどこに置くか */
+export function smallCellOf(slot) {
+  const cell = slot % PER_SMALL;
+  return { atlas: Math.floor(slot / PER_SMALL), left: (cell % SMALL_COLS) * SMALL_W, top: Math.floor(cell / SMALL_COLS) * SMALL_H };
 }
 
 async function get(api, token, path) {
@@ -36,7 +66,11 @@ async function get(api, token, path) {
 
 /** 一覧の形を確かめる（形が違う物を置かない。置くと、ワールドが読めなくなる） */
 export function checkFeed(feed) {
-  if (!feed || feed.v !== 1 || !Number.isInteger(feed.rev) || !Array.isArray(feed.casts) || !Array.isArray(feed.names) || typeof feed.sig !== "string") {
+  if (!feed || typeof feed !== "object") throw new Error("一覧の形が違います");
+  if (feed.v !== FEED_VERSION) {
+    throw new Error(`一覧の版が違います: v=${JSON.stringify(feed.v)}（この処理が読めるのは版${FEED_VERSION}だけです）`);
+  }
+  if (!Number.isInteger(feed.rev) || !Array.isArray(feed.casts) || !Array.isArray(feed.lineup) || !Array.isArray(feed.names) || typeof feed.sig !== "string") {
     throw new Error("一覧の形が違います");
   }
   const seen = new Set();
@@ -46,6 +80,20 @@ export function checkFeed(feed) {
     }
     seen.add(cast.slot);
   }
+  if (feed.lineup.length > LINEUP_MAX) throw new Error(`今夜の出勤の人が多すぎます: ${feed.lineup.length}人`);
+  const inLineup = new Set();
+  for (const slot of feed.lineup) {
+    if (!seen.has(slot) || inLineup.has(slot)) throw new Error(`今夜の出勤の枠の番号が違います: ${slot}`);
+    inLineup.add(slot);
+  }
+}
+
+/** まとめた画像を1枚書く */
+function writeAtlas(file, width, height, layers) {
+  return sharp({ create: { width, height, channels: 3, background: BACKGROUND } })
+    .composite(layers)
+    .jpeg(JPEG)
+    .toFile(file);
 }
 
 export async function build({ api, token, out = "dist", log = console.log }) {
@@ -56,7 +104,8 @@ export async function build({ api, token, out = "dist", log = console.log }) {
   const feed = JSON.parse(text);
   checkFeed(feed);
 
-  const layers = Array.from({ length: ATLAS_COUNT }, () => []);
+  // 枠ごとの写真を 480 × 853 にそろえる（劣化を重ねないよう、ここでは PNG のまま持つ）
+  const photos = new Map();
   for (const cast of feed.casts) {
     if (!cast.p) continue;
     const res = await get(api, token, `/api/world-feed/photos/${cast.slot}`);
@@ -66,26 +115,45 @@ export async function build({ api, token, out = "dist", log = console.log }) {
       continue;
     }
     if (!res.ok) throw new Error(`枠 ${cast.slot} の写真を読めませんでした: ${res.status}`);
-    const { atlas, left, top } = cellOf(cast.slot);
-    const input = await sharp(Buffer.from(await res.arrayBuffer()))
+    const cell = await sharp(Buffer.from(await res.arrayBuffer()))
       .rotate()
       .resize(CELL_W, CELL_H, { fit: "cover", position: "centre" })
+      .png({ compressionLevel: 1 })
       .toBuffer();
-    layers[atlas].push({ input, left, top });
+    photos.set(cast.slot, cell);
   }
 
   await mkdir(out, { recursive: true });
   await writeFile(`${out}/casts.json`, text);
   await writeFile(`${out}/.nojekyll`, "");
   await writeFile(`${out}/index.html`, "<!doctype html><meta charset=\"utf-8\"><title>Bloom Dates!</title>\n");
-  for (let i = 0; i < ATLAS_COUNT; i++) {
-    await sharp({ create: { width: COLS * CELL_W, height: ROWS * CELL_H, channels: 3, background: BACKGROUND } })
-      .composite(layers[i])
-      .jpeg({ quality: 84, mozjpeg: true })
-      .toFile(`${out}/atlas-${i}.jpg`);
+
+  for (const [slot, cell] of photos) await sharp(cell).jpeg(JPEG).toFile(`${out}/photo-${slot}.jpg`);
+
+  const lineupLayers = Array.from({ length: LINEUP_ATLAS_COUNT }, () => []);
+  feed.lineup.forEach((slot, index) => {
+    const cell = photos.get(slot);
+    if (!cell) return;
+    const { atlas, left, top } = lineupCellOf(index);
+    lineupLayers[atlas].push({ input: cell, left, top });
+  });
+  for (let k = 0; k < LINEUP_ATLAS_COUNT; k++) {
+    await writeAtlas(`${out}/lineup-${k}.jpg`, COLS * CELL_W, ROWS * CELL_H, lineupLayers[k]);
   }
-  log(`rev ${feed.rev}: キャスト ${feed.casts.length} 人・写真 ${layers.flat().length} 枚`);
-  return { rev: feed.rev, casts: feed.casts.length, photos: layers.flat().length };
+
+  const smallLayers = Array.from({ length: SMALL_ATLAS_COUNT }, () => []);
+  for (const [slot, cell] of photos) {
+    const { atlas, left, top } = smallCellOf(slot);
+    const input = await sharp(cell).resize(SMALL_W, SMALL_H, { fit: "cover", position: "centre" }).png({ compressionLevel: 1 }).toBuffer();
+    smallLayers[atlas].push({ input, left, top });
+  }
+  for (let k = 0; k < SMALL_ATLAS_COUNT; k++) {
+    await writeAtlas(`${out}/small-${k}.jpg`, SMALL_COLS * SMALL_W, SMALL_ROWS * SMALL_H, smallLayers[k]);
+  }
+
+  const summary = { rev: feed.rev, casts: feed.casts.length, photos: photos.size, lineup: feed.lineup.length };
+  log(`rev ${summary.rev}: キャスト ${summary.casts} 人・写真 ${summary.photos} 枚・今夜の出勤 ${summary.lineup} 人`);
+  return summary;
 }
 
 if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith("build.mjs")) {
