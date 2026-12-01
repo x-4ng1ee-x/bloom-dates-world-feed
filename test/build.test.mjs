@@ -18,13 +18,14 @@ import {
   build,
   checkFeed,
   lineupCellOf,
+  lineupFile,
   smallCellOf,
 } from "../build.mjs";
 
 const TOKEN = "test-token-0123456789";
 const color = (r, g, b, w = 480, h = 853) =>
   sharp({ create: { width: w, height: h, channels: 3, background: { r, g, b } } }).jpeg().toBuffer();
-const feedOf = (casts, lineup = [], extra = {}) => ({ v: 2, rev: 1, casts, lineup, names: [], sig: "", ...extra });
+const feedOf = (casts, lineup = [], extra = {}) => ({ v: 2, rev: 1, casts, lineup, lineupGen: 0, names: [], sig: "", ...extra });
 
 async function withApp(feed, photos, run) {
   const server = createServer((req, res) => {
@@ -83,6 +84,11 @@ test("形の違う一覧は置かない", () => {
   assert.throws(() => checkFeed(feedOf([{ slot: -1 }])));
   assert.throws(() => checkFeed(feedOf([{ slot: 1 }, { slot: 1 }])));
   checkFeed(feedOf([{ slot: 0 }, { slot: 31 }, { slot: 63 }], [0, 63]));
+  // lineup の画像の世代は 0〜7 の整数
+  for (const lineupGen of [undefined, -1, 8, 1.5, "3"]) {
+    assert.throws(() => checkFeed(feedOf([{ slot: 0 }], [0], { lineupGen })), /lineup の画像の世代が違います/);
+  }
+  checkFeed(feedOf([{ slot: 0 }], [0], { lineupGen: 7 }));
   // lineup は一覧に載っている枠を、重ねずに16人まで
   assert.throws(() => checkFeed(feedOf([{ slot: 0 }], [5])), /今夜の出勤の枠の番号が違います: 5/);
   assert.throws(() => checkFeed(feedOf([{ slot: 0 }], [0, 0])));
@@ -105,7 +111,7 @@ test("一覧は文字のまま置き、枠ごとの写真・今夜の出勤の�
   // lineup の10番目（index 9）が枠40 → lineup-1 の2マス目
   const lineup = [1, 3, 12, 20, 21, 22, 23, 24, 25, 40];
   // 字の並びをわざと崩した文（作り直さずに置くことを確かめる）
-  const feedText = JSON.stringify({ v: 2, rev: 7, casts, lineup, names: ["aa"], sig: "00" }).replace('"rev"', '  "rev"');
+  const feedText = JSON.stringify({ v: 2, rev: 7, casts, lineup, lineupGen: 3, names: ["aa"], sig: "00" }).replace('"rev"', '  "rev"');
   const photos = {
     1: await color(200, 30, 30),
     12: await color(30, 30, 200, 600, 600),
@@ -114,7 +120,7 @@ test("一覧は文字のまま置き、枠ごとの写真・今夜の出勤の�
   };
   await withApp(feedText, photos, async (api, out) => {
     const result = await build({ api, token: TOKEN, out, log: () => {} });
-    assert.deepEqual(result, { rev: 7, casts: 11, photos: 4, lineup: 10 });
+    assert.deepEqual(result, { rev: 7, casts: 11, photos: 4, lineup: 10, lineupGen: 3 });
     assert.equal(await readFile(join(out, "casts.json"), "utf8"), feedText);
 
     const files = (await readdir(out)).sort();
@@ -122,8 +128,8 @@ test("一覧は文字のまま置き、枠ごとの写真・今夜の出勤の�
       ".nojekyll",
       "casts.json",
       "index.html",
-      "lineup-0.jpg",
-      "lineup-1.jpg",
+      "lineup-3-0.jpg",
+      "lineup-3-1.jpg",
       "photo-1.jpg",
       "photo-12.jpg",
       "photo-40.jpg",
@@ -136,7 +142,7 @@ test("一覧は文字のまま置き、枠ごとの写真・今夜の出勤の�
       const meta = await sharp(join(out, name)).metadata();
       return [meta.width, meta.height, meta.format];
     };
-    for (const name of ["lineup-0.jpg", "lineup-1.jpg"]) assert.deepEqual(await size(name), [COLS * CELL_W, ROWS * CELL_H, "jpeg"]);
+    for (const name of ["lineup-3-0.jpg", "lineup-3-1.jpg"]) assert.deepEqual(await size(name), [COLS * CELL_W, ROWS * CELL_H, "jpeg"]);
     assert.deepEqual([COLS * CELL_W, ROWS * CELL_H], [1920, 1706]);
     for (const name of ["small-0.jpg", "small-1.jpg"]) assert.deepEqual(await size(name), [SMALL_COLS * SMALL_W, SMALL_ROWS * SMALL_H, "jpeg"]);
     assert.deepEqual([SMALL_COLS * SMALL_W, SMALL_ROWS * SMALL_H], [1920, 1708]);
@@ -148,8 +154,8 @@ test("一覧は文字のまま置き、枠ごとの写真・今夜の出勤の�
 
     // 今夜の出勤: lineup[0]=枠1 は1枚目の左上、lineup[1]=枠3 は写真なしで地の色、lineup[2]=枠12 は1枚目の3マス目、
     // lineup[9]=枠40 は2枚目の2マス目。2枚目の残りのマスは地の色
-    const l0 = join(out, "lineup-0.jpg");
-    const l1 = join(out, "lineup-1.jpg");
+    const l0 = join(out, "lineup-3-0.jpg");
+    const l1 = join(out, "lineup-3-1.jpg");
     assert.ok(near(await pixel(l0, 240, 400), [200, 30, 30]));
     assert.ok(near(await pixel(l0, CELL_W + 240, 400), BG));
     assert.ok(near(await pixel(l0, 2 * CELL_W + 240, 400), [30, 30, 200]));
@@ -182,8 +188,8 @@ test("今夜の開催が無い（lineup が空）ときも、まとめた画像�
   const feed = feedOf([{ id: 1, slot: 0, name: "a", cat: "f", p: 9 }]);
   await withApp(feed, { 0: await color(200, 30, 30) }, async (api, out) => {
     const result = await build({ api, token: TOKEN, out, log: () => {} });
-    assert.deepEqual(result, { rev: 1, casts: 1, photos: 1, lineup: 0 });
-    for (const k of [0, 1]) assert.ok(near(await pixel(join(out, `lineup-${k}.jpg`), 240, 400), BG));
+    assert.deepEqual(result, { rev: 1, casts: 1, photos: 1, lineup: 0, lineupGen: 0 });
+    for (const k of [0, 1]) assert.ok(near(await pixel(join(out, lineupFile(0, k)), 240, 400), BG));
     assert.ok(near(await pixel(join(out, "small-0.jpg"), SMALL_W / 2, 200), [200, 30, 30]));
   });
 });
@@ -203,8 +209,20 @@ test("一覧を読んだあとに外れた写真（404）は飛ばして続け�
   const feed = feedOf([{ id: 1, slot: 0, name: "a", cat: "f", p: 9 }], [0], { rev: 2 });
   await withApp(feed, {}, async (api, out) => {
     const result = await build({ api, token: TOKEN, out, log: () => {} });
-    assert.deepEqual(result, { rev: 2, casts: 1, photos: 0, lineup: 1 });
+    assert.deepEqual(result, { rev: 2, casts: 1, photos: 0, lineup: 1, lineupGen: 0 });
     await assert.rejects(readFile(join(out, "photo-0.jpg")));
-    assert.ok(near(await pixel(join(out, "lineup-0.jpg"), 240, 400), BG));
+    assert.ok(near(await pixel(join(out, "lineup-0-0.jpg"), 240, 400), BG));
+  });
+});
+
+test("lineup の画像の名前は世代ごとに変わり、今の世代の2枚だけを置く", async () => {
+  assert.equal(lineupFile(0, 0), "lineup-0-0.jpg");
+  assert.equal(lineupFile(7, 1), "lineup-7-1.jpg");
+  const feed = feedOf([{ id: 1, slot: 5, name: "a", cat: "f", p: 9 }], [5], { lineupGen: 7 });
+  await withApp(feed, { 5: await color(200, 30, 30) }, async (api, out) => {
+    await build({ api, token: TOKEN, out, log: () => {} });
+    const lineupFiles = (await readdir(out)).filter((name) => name.startsWith("lineup")).sort();
+    assert.deepEqual(lineupFiles, ["lineup-7-0.jpg", "lineup-7-1.jpg"]);
+    assert.ok(near(await pixel(join(out, "lineup-7-0.jpg"), 240, 400), [200, 30, 30]));
   });
 });
