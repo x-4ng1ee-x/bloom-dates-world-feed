@@ -20,7 +20,6 @@ import {
   lineupCellOf,
   lineupFile,
   smallCellOf,
-  sitePhoto,
 } from "../build.mjs";
 
 const TOKEN = "test-token-0123456789";
@@ -74,7 +73,21 @@ async function pixel(file, x, y) {
 const near = (actual, expected) => actual.every((v, i) => Math.abs(v - expected[i]) <= 12);
 const BG = [232, 228, 238];
 
+// サイト側に構文の誤りがあっても、ワールドのテストを読み込めるようにする。
+test("公式サイト用のカードは公式サイトと同じ写真番号と名前から同じ版を作る", async () => {
+  const { cardVersion } = await import("../build-site.mjs");
+  assert.equal(cardVersion(22, "朝露"), "781052ced3f5c072");
+  assert.notEqual(cardVersion(23, "朝露"), cardVersion(22, "朝露"));
+});
+
+test("公式サイト用の写真の透明部分は白になる", async () => {
+  const { sitePhoto } = await import("../build-site.mjs");
+  const original = await sharp({ create: { width: 90, height: 160, channels: 4, background: "#00000000" } }).png().toBuffer();
+  assert.ok(near(await pixel(await sitePhoto(original), 45, 80), [255, 255, 255]));
+});
+
 test("公式サイト用の写真は上を残し、拡大せずに9対16に切る。撮影情報は残さない", async () => {
+  const { sitePhoto } = await import("../build-site.mjs");
   const original = await sharp(await color(0, 0, 200, 180, 600))
     .composite([{ input: await color(200, 0, 0, 180, 80), top: 0, left: 0 }]).withMetadata().jpeg().toBuffer();
   const photo = await sitePhoto(original);
@@ -88,6 +101,7 @@ test("公式サイト用の写真は上を残し、拡大せずに9対16に切�
 });
 
 test("公式サイト用の原本の取得に失敗してもワールドとほかの人の写真を置き、次回は縮小済みの写真からカードを作る", async () => {
+  const { buildSite, cardVersion } = await import("../build-site.mjs");
   const feed = feedOf([{ id: 8, slot: 1, name: "若葉", cat: "m", p: 21 }, { id: 9, slot: 2, name: "朝露", cat: "f", p: 22 }]);
   const photo = await color(30, 110, 10);
   const reads = [];
@@ -95,19 +109,26 @@ test("公式サイト用の原本の取得に失敗してもワールドとほ�
     const logs = [];
     const opts = { api, token: TOKEN, out: join(out, "dist"), log: (s) => logs.push(s) };
     await build(opts);
+    assert.deepEqual(reads, []);
+    assert.ok(!(await readdir(opts.out)).includes("site"));
+    await buildSite(opts);
     assert.ok(logs.some((s) => s.includes("warning") && s.includes("枠 1")));
-    assert.deepEqual(await readdir(join(out, "dist/site")).then((files) => files.sort()), ["card-9.jpg", "glow-22.webp", "photo-22.jpg"]);
+    const old = `card-9-${cardVersion(22, "朝露")}.jpg`;
+    assert.deepEqual(await readdir(join(out, "dist/site")).then((files) => files.sort()), [old, "glow-22.webp", "photo-22.jpg"]);
     assert.ok(await readFile(join(out, "dist/photo-1.jpg")));
-    const meta = await sharp(join(out, "dist/site/card-9.jpg")).metadata();
+    const meta = await sharp(join(out, "dist/site", old)).metadata();
     assert.deepEqual([meta.width, meta.height, meta.format], [1200, 630, "jpeg"]);
     const glow = await sharp(join(out, "dist/site/glow-22.webp")).metadata();
     assert.deepEqual([glow.width, glow.height, glow.format, glow.exif], [48, 80, "webp", undefined]);
     feed.casts[1].name = "新緑";
-    await build({ ...opts, out: join(out, "next"), cache: join(out, "dist/site") });
+    const next = { ...opts, out: join(out, "next"), cache: join(out, "dist/site") };
+    await build(next);
+    await buildSite(next);
     assert.deepEqual(await readFile(join(out, "next/site/photo-22.jpg")), await readFile(join(out, "dist/site/photo-22.jpg")));
-    assert.ok(await readFile(join(out, "next/site/card-9.jpg")));
+    assert.ok(await readFile(join(out, "next/site", `card-9-${cardVersion(22, "新緑")}.jpg`)));
+    assert.ok(!(await readdir(join(out, "next/site"))).includes(old));
     assert.ok(await readFile(join(out, "next/site/glow-22.webp")));
-    assert.deepEqual(reads, ["/api/world-feed/originals/1?p=21", "/api/world-feed/originals/2?p=22", "/api/world-feed/originals/1?p=21"]);
+    assert.deepEqual(reads.sort(), ["/api/world-feed/originals/1?p=21", "/api/world-feed/originals/1?p=21", "/api/world-feed/originals/2?p=22"]);
   }, (url, res) => {
     reads.push(url.pathname + url.search);
     if (url.search === "?p=21") res.writeHead(409).end();

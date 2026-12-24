@@ -30,7 +30,7 @@
 //   2回目も違えば止める（置き場は前のまま。アプリは一覧が変わると次の流し込みを起動する）。
 //
 // 置き場には、過去の一覧と写真を履歴として残さない（dist/ はリポジトリに入れず、Pages へ直接出す）。
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import sharp from "sharp";
 
 /** この処理が読める一覧の版 */
@@ -149,63 +149,7 @@ async function fetchFeed(api, token) {
   return { text, feed, photos };
 }
 
-// 写真の上端を残す。小さな原本にも同じ比率の枠を使い、拡大はしない。
-export async function sitePhoto(original) {
-  const image = sharp(original).rotate();
-  const { autoOrient: { width, height } } = await image.metadata();
-  const unit = Math.min(120, Math.floor(width / 9), Math.floor(height / 16));
-  const crop = image.resize(9 * unit, 16 * unit, { fit: "cover", position: "top" });
-  let jpeg;
-  for (const quality of [84, 74, 62, 48]) {
-    jpeg = await crop.clone().jpeg({ quality, mozjpeg: true }).toBuffer();
-    if (jpeg.length <= 500_000) break;
-  }
-  return jpeg;
-}
-
-async function siteImages({ api, token, out, cache, feed, log }) {
-  for (const { p, id, slot, name, cat } of feed.casts) {
-    if (!p) continue;
-    const file = `photo-${p}.jpg`;
-    let photo;
-    try {
-      photo = cache && await readFile(`${cache}/${file}`).catch(() => null);
-      if (!photo) {
-        const res = await fetch(`${api}/api/world-feed/originals/${slot}?p=${p}`, {
-          headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15000),
-        });
-        if (!res.ok) {
-          await res.body?.cancel();
-          throw new Error("原本を取得できませんでした");
-        }
-        photo = await sitePhoto(Buffer.from(await res.arrayBuffer()));
-      }
-      await mkdir(`${out}/site`, { recursive: true });
-      await writeFile(`${out}/site/${file}`, photo);
-    } catch {
-      log(`::warning::枠 ${slot} のサイト用の写真を作れませんでした`);
-      continue;
-    }
-
-    // 背景とカードは片方を作れなくても、もう片方は残す。
-    try {
-      const { renderGlow } = await import("./glow.mjs");
-      await writeFile(`${out}/site/glow-${p}.webp`, await renderGlow(photo));
-    } catch {
-      log(`::warning::枠 ${slot} のサイト用の背景を作れませんでした`);
-    }
-    try {
-      // 名前だけが変わる場合もあるため、カードは毎回作り直す。読み込みの失敗もこの人だけにとどめる。
-      const { renderCard } = await import("./card.mjs");
-      const card = await renderCard({ name, category: cat === "f" ? "female" : "male", photo });
-      await writeFile(`${out}/site/card-${id}.jpg`, card);
-    } catch {
-      log(`::warning::枠 ${slot} のサイト用のカードを作れませんでした`);
-    }
-  }
-}
-
-export async function build({ api, token, out = "dist", cache, log = console.log }) {
+export async function build({ api, token, out = "dist", log = console.log }) {
   if (!api || !token) throw new Error("FEED_API と FEED_TOKEN が要ります");
   // 写真が途中で変わったら、一覧から1回だけ読み直す。2回目も変わったら止める（置き場は前のまま。次の起動で作り直す）
   let fetched;
@@ -249,14 +193,13 @@ export async function build({ api, token, out = "dist", cache, log = console.log
     await writeAtlas(`${out}/small-${k}.jpg`, SMALL_COLS * SMALL_W, SMALL_ROWS * SMALL_H, smallLayers[k]);
   }
 
-  await siteImages({ api, token, out, cache, feed, log });
   const summary = { rev: feed.rev, casts: feed.casts.length, photos: photos.size, lineup: feed.lineup.length, lineupGen: feed.lineupGen };
   log(`rev ${summary.rev}: キャスト ${summary.casts} 人・写真 ${summary.photos} 枚・今夜の出勤 ${summary.lineup} 人（世代 ${summary.lineupGen}）`);
   return summary;
 }
 
 if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith("build.mjs")) {
-  build({ api: process.env.FEED_API, token: process.env.FEED_TOKEN, cache: ".site-photos" }).catch((error) => {
+  build({ api: process.env.FEED_API, token: process.env.FEED_TOKEN }).catch((error) => {
     console.error(error.message);
     process.exit(1);
   });

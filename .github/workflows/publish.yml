@@ -37,25 +37,34 @@ jobs:
       # カードの素材が欠けた場合なども、ワールドへの反映は止めない。
       - run: node --test --test-name-pattern="^公式サイト用"
         continue-on-error: true
+        timeout-minutes: 1
       # 前回の縮小済み写真だけを使い回す。キャッシュが読めないときもワールドの更新は続ける。
       - uses: actions/cache/restore@v4
         continue-on-error: true
         with:
           path: dist/site/photo-*.jpg
-          key: site-photos-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: site-photos-v1-
+          key: site-photos-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: site-photos-v2-
       - run: if [ -d dist/site ]; then mv dist/site .site-photos; fi
         continue-on-error: true
       - run: npm run build
         env:
           FEED_API: ${{ vars.FEED_API }}
           FEED_TOKEN: ${{ secrets.FEED_TOKEN }}
+      # サイト用の画像生成が異常終了したり止まったりしても、ワールドの一覧と写真を配る。
+      - id: site
+        run: npm run build:site
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          FEED_API: ${{ vars.FEED_API }}
+          FEED_TOKEN: ${{ secrets.FEED_TOKEN }}
       - uses: actions/cache/save@v4
-        if: hashFiles('dist/site/photo-*.jpg') != ''
+        if: steps.site.outcome == 'success' && hashFiles('dist/site/photo-*.jpg') != ''
         continue-on-error: true
         with:
           path: dist/site/photo-*.jpg
-          key: site-photos-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          key: site-photos-v2-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist
