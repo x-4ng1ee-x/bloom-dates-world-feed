@@ -44,6 +44,8 @@ GitHub Pages はファイルごとに別々に10分ほど覚えておくので�
 
 手元のテスト用 API を使って書き出すときは、`npm run build` でワールド用の一覧と写真を作り、次に `npm run build:site` で `dist/casts.json` から公式サイトの画像を作ります。Actions ではサイト用のテストを1分、画像生成を5分で打ち切り、失敗してもワールドの更新を続けます。
 
+カードの字は `assets/` の書体から描きます（Klee One。無い字は Noto の3つで補う）。どれも SIL Open Font License の書体で、ライセンスの文は `assets/OFL-*.txt` にあります。
+
 カードの見た目を変えたら、ここの `build-site.mjs` と公式サイトの `apps/site/src/casts/urls.ts` で `CARD_DESIGN` を同じ番号に上げ、両方のテストの見本を更新します。
 
 ```bash
