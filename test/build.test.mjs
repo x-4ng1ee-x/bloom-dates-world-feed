@@ -20,6 +20,7 @@ import {
   lineupCellOf,
   lineupFile,
   smallCellOf,
+  sitePhoto,
 } from "../build.mjs";
 
 const TOKEN = "test-token-0123456789";
@@ -31,7 +32,7 @@ const feedOf = (casts, lineup = [], extra = {}) => ({ v: 2, rev: 1, casts, lineu
  * 仮のアプリ。feed は一覧（文字か値。関数なら読むたびに呼ぶ）。photos は枠ごとの写真で、
  * 画像だけならどの番号でも返し、{ p, bytes } なら番号（?p=）が違うと 409 を返す（無い写真も 409）
  */
-async function withApp(feed, photos, run) {
+async function withApp(feed, photos, run, originals) {
   const server = createServer((req, res) => {
     if (req.headers.authorization !== `Bearer ${TOKEN}`) {
       res.writeHead(401).end();
@@ -41,6 +42,10 @@ async function withApp(feed, photos, run) {
     if (url.pathname === "/api/world-feed") {
       const value = typeof feed === "function" ? feed() : feed;
       res.writeHead(200, { "content-type": "application/json" }).end(typeof value === "string" ? value : JSON.stringify(value));
+      return;
+    }
+    if (originals && url.pathname.startsWith("/api/world-feed/originals/")) {
+      originals(url, res);
       return;
     }
     const match = /^\/api\/world-feed\/photos\/(\d+)$/.exec(url.pathname);
@@ -68,6 +73,47 @@ async function pixel(file, x, y) {
 }
 const near = (actual, expected) => actual.every((v, i) => Math.abs(v - expected[i]) <= 12);
 const BG = [232, 228, 238];
+
+test("公式サイト用の写真は上を残し、拡大せずに9対16に切る。撮影情報は残さない", async () => {
+  const original = await sharp(await color(0, 0, 200, 180, 600))
+    .composite([{ input: await color(200, 0, 0, 180, 80), top: 0, left: 0 }]).withMetadata().jpeg().toBuffer();
+  const photo = await sitePhoto(original);
+  const meta = await sharp(photo).metadata();
+  assert.deepEqual([meta.width, meta.height, meta.format, meta.exif], [180, 320, "jpeg", undefined]);
+  assert.ok(near(await pixel(photo, 90, 30), [200, 0, 0]));
+  const large = await sitePhoto(await color(0, 120, 0, 1440, 2560));
+  assert.ok(large.length <= 500_000);
+  const size = await sharp(large).metadata();
+  assert.deepEqual([size.width, size.height], [1080, 1920]);
+});
+
+test("公式サイト用の原本の取得に失敗してもワールドとほかの人の写真を置き、次回は縮小済みの写真からカードを作る", async () => {
+  const feed = feedOf([{ id: 8, slot: 1, name: "若葉", cat: "m", p: 21 }, { id: 9, slot: 2, name: "朝露", cat: "f", p: 22 }]);
+  const photo = await color(30, 110, 10);
+  const reads = [];
+  await withApp(feed, { 1: photo, 2: photo }, async (api, out) => {
+    const logs = [];
+    const opts = { api, token: TOKEN, out: join(out, "dist"), log: (s) => logs.push(s) };
+    await build(opts);
+    assert.ok(logs.some((s) => s.includes("warning") && s.includes("枠 1")));
+    assert.deepEqual(await readdir(join(out, "dist/site")).then((files) => files.sort()), ["card-9.jpg", "glow-22.webp", "photo-22.jpg"]);
+    assert.ok(await readFile(join(out, "dist/photo-1.jpg")));
+    const meta = await sharp(join(out, "dist/site/card-9.jpg")).metadata();
+    assert.deepEqual([meta.width, meta.height, meta.format], [1200, 630, "jpeg"]);
+    const glow = await sharp(join(out, "dist/site/glow-22.webp")).metadata();
+    assert.deepEqual([glow.width, glow.height, glow.format, glow.exif], [48, 80, "webp", undefined]);
+    feed.casts[1].name = "新緑";
+    await build({ ...opts, out: join(out, "next"), cache: join(out, "dist/site") });
+    assert.deepEqual(await readFile(join(out, "next/site/photo-22.jpg")), await readFile(join(out, "dist/site/photo-22.jpg")));
+    assert.ok(await readFile(join(out, "next/site/card-9.jpg")));
+    assert.ok(await readFile(join(out, "next/site/glow-22.webp")));
+    assert.deepEqual(reads, ["/api/world-feed/originals/1?p=21", "/api/world-feed/originals/2?p=22", "/api/world-feed/originals/1?p=21"]);
+  }, (url, res) => {
+    reads.push(url.pathname + url.search);
+    if (url.search === "?p=21") res.writeHead(409).end();
+    else res.writeHead(200).end(photo);
+  });
+});
 
 test("lineup の何番目かと枠の番号から、画像の番号とマスの位置が決まる", () => {
   assert.deepEqual(lineupCellOf(0), { atlas: 0, left: 0, top: 0 });

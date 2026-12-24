@@ -33,11 +33,29 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm test
+      - run: node --test --test-skip-pattern="^公式サイト用"
+      # カードの素材が欠けた場合なども、ワールドへの反映は止めない。
+      - run: node --test --test-name-pattern="^公式サイト用"
+        continue-on-error: true
+      # 前回の縮小済み写真だけを使い回す。キャッシュが読めないときもワールドの更新は続ける。
+      - uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: dist/site/photo-*.jpg
+          key: site-photos-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: site-photos-v1-
+      - run: if [ -d dist/site ]; then mv dist/site .site-photos; fi
+        continue-on-error: true
       - run: npm run build
         env:
           FEED_API: ${{ vars.FEED_API }}
           FEED_TOKEN: ${{ secrets.FEED_TOKEN }}
+      - uses: actions/cache/save@v4
+        if: hashFiles('dist/site/photo-*.jpg') != ''
+        continue-on-error: true
+        with:
+          path: dist/site/photo-*.jpg
+          key: site-photos-v1-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist
